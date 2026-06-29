@@ -1,0 +1,14 @@
+# AI-FILE: 2026-06-29 16:21, Qoder
+# GitLab CI: 提 MR 时自动执行代码审计
+# 依赖: Python 3.10+
+audit:
+  stage: test
+  image: python:3.12-slim
+  script:
+    - python audit.py
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+  artifacts:
+    paths:
+      - docs_audit/
+    expire_in: 30 days

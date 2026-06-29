@@ -34,8 +34,8 @@ def bubble_sort(arr: List[int]) -> List[int]:
 
 
 if __name__ == "__main__":
-    # AI-BEGIN: 2026-06-18 11:24, Composer
-    # 说明：<新增冒泡排序演示入口>
+    # AI-BEGIN: 2026-06-29 15:24, Qoder
+    # 说明：<规范化：统一标记格式>
     samples = [
         [64, 34, 25, 12, 22, 11, 90],
         [5, 1, 4, 2, 8],
