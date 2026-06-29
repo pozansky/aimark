@@ -15,21 +15,19 @@ def bubble_sort(arr: List[int]) -> List[int]:
     Returns:
         排序后的新列表（不修改原列表）
     """
-    # AI-BEGIN: 2026-06-12 13:52, Qoder
-    # 说明：<实现基础冒泡排序，含提前终止优化>
+    # AI-BEGIN: 2026-06-29 14:10, Qoder
+    # 说明：<优化：记录最后一次交换位置，跳过已排序尾部>
     n = len(arr)
-    # 复制一份，避免修改原列表
     result = arr[:]
+    last_swap = n - 1
 
-    for i in range(n):
-        swapped = False
-        for j in range(n - 1 - i):
+    while last_swap > 0:
+        swapped_pos = 0
+        for j in range(last_swap):
             if result[j] > result[j + 1]:
                 result[j], result[j + 1] = result[j + 1], result[j]
-                swapped = True
-        # 如果没有发生交换，说明已有序，提前退出
-        if not swapped:
-            break
+                swapped_pos = j
+        last_swap = swapped_pos
 
     return result
     # AI-END
