@@ -9,7 +9,10 @@ from typing import List
 def quick_sort(arr: List[int]) -> List[int]:
     """对整数列表执行快速排序（升序）
 
-    使用随机基准 + Lomuto 分区，平均 O(n log n)
+    混合高级策略：
+    - **三路分区**（Dutch National Flag）：高效处理重复元素，重复越多越快
+    - **Median-of-3 选取基准**：避免已排序数组退化到 O(n²)
+    - **小数组切插入排序**（< 16 元素）：减少递归开销
 
     Args:
         arr: 待排序的整数列表
@@ -17,34 +20,55 @@ def quick_sort(arr: List[int]) -> List[int]:
     Returns:
         排序后的新列表（不修改原列表）
     """
-    # AI-BEGIN: 2026-06-29 14:07, Qoder
-    # 说明：<改为随机基准 Lomuto 分区，尾递归优化>
-    import random
+    # AI-BEGIN: 2026-06-29 14:15, Qoder
+    # 说明：<三路分区 + Median-of-3 + 插排混合，高级快速排序策略>
+    INSERTION_THRESHOLD = 16
 
-    def _partition(a: List[int], low: int, high: int) -> int:
-        pivot_idx = random.randint(low, high)
-        a[pivot_idx], a[high] = a[high], a[pivot_idx]
-        pivot = a[high]
-        i = low
-        for j in range(low, high):
-            if a[j] <= pivot:
-                a[i], a[j] = a[j], a[i]
+    def _insertion(a: List[int], lo: int, hi: int) -> None:
+        for i in range(lo + 1, hi + 1):
+            key = a[i]
+            j = i - 1
+            while j >= lo and a[j] > key:
+                a[j + 1] = a[j]
+                j -= 1
+            a[j + 1] = key
+
+    def _qsort(a: List[int], lo: int, hi: int) -> None:
+        if hi - lo + 1 <= INSERTION_THRESHOLD:
+            _insertion(a, lo, hi)
+            return
+
+        # Median-of-3 选取基准
+        mid = (lo + hi) // 2
+        if a[lo] > a[mid]:
+            a[lo], a[mid] = a[mid], a[lo]
+        if a[lo] > a[hi]:
+            a[lo], a[hi] = a[hi], a[lo]
+        if a[mid] > a[hi]:
+            a[mid], a[hi] = a[hi], a[mid]
+
+        a[lo], a[mid] = a[mid], a[lo]
+        pivot = a[lo]
+
+        # 三路分区：[lo, lt-1] < p, [lt, gt] == p, [gt+1, hi] > p
+        lt, gt = lo, hi
+        i = lo + 1
+        while i <= gt:
+            if a[i] < pivot:
+                a[lt], a[i] = a[i], a[lt]
+                lt += 1
                 i += 1
-        a[i], a[high] = a[high], a[i]
-        return i
-
-    def _qs(a: List[int], low: int, high: int) -> None:
-        while low < high:
-            p = _partition(a, low, high)
-            if p - low < high - p:
-                _qs(a, low, p - 1)
-                low = p + 1
+            elif a[i] > pivot:
+                a[i], a[gt] = a[gt], a[i]
+                gt -= 1
             else:
-                _qs(a, p + 1, high)
-                high = p - 1
+                i += 1
+
+        _qsort(a, lo, lt - 1)
+        _qsort(a, gt + 1, hi)
 
     result = arr[:]
     if result:
-        _qs(result, 0, len(result) - 1)
+        _qsort(result, 0, len(result) - 1)
     return result
     # AI-END
