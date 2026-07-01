@@ -5,10 +5,13 @@
 用法: python audit.py
 依赖: 仅标准库，无需安装第三方包
 """
+import json
 import os
 import re
 import sys
 import subprocess
+import urllib.request
+import urllib.error
 from datetime import datetime
 from pathlib import Path
 
@@ -16,6 +19,33 @@ from pathlib import Path
 EXCLUDE_DIRS = {"docs", "docs_audit", ".cursor", ".qcoder", ".git"}
 EXCLUDE_EXT = {".md", ".txt", ".json", ".yaml", ".yml", ".toml", ".cfg", ".ini", ".lock"}
 TARGET_BRANCH = "origin/master"
+
+# ── AI API 配置（从环境变量 / .env 读取）──────────────
+DASHSCOPE_API_KEY = ""
+DASHSCOPE_BASE_URL = "https://dashscope.aliyuncs.com/compatible-mode/v1"
+
+
+def _load_env_file():
+    """从 .env 文件加载环境变量（无需第三方库）。"""
+    env_path = Path(".env")
+    if env_path.exists():
+        for line in env_path.read_text(encoding="utf-8").splitlines():
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key, _, val = line.partition("=")
+            os.environ.setdefault(key.strip(), val.strip())
+
+
+def _init_api_config():
+    """初始化 API 配置，优先环境变量，再试 .env 文件。"""
+    _load_env_file()
+    global DASHSCOPE_API_KEY, DASHSCOPE_BASE_URL
+    DASHSCOPE_API_KEY = os.environ.get("DASHSCOPE_API_KEY", "")
+    DASHSCOPE_BASE_URL = os.environ.get(
+        "DASHSCOPE_BASE_URL",
+        "https://dashscope.aliyuncs.com/compatible-mode/v1",
+    )
 
 # 安全检查正则
 SECURITY_PATTERNS = [
@@ -52,7 +82,8 @@ BOUNDARY_PATTERNS = [
 def run_git(cmd: list[str]) -> str:
     """执行 git 命令，返回输出。"""
     try:
-        result = subprocess.run(cmd, capture_output=True, text=True, check=True)
+        result = subprocess.run(cmd, capture_output=True, text=True, check=True,
+                                encoding="utf-8", errors="replace")
         return result.stdout.strip()
     except subprocess.CalledProcessError:
         return ""
@@ -305,53 +336,127 @@ def save_report(report: str, author: str) -> str:
     return filepath
 
 
+def ai_deep_review(diff_text: str) -> list[dict]:
+    """调用 DashScope API 进行 AI 深度审查，返回 issue 列表。"""
+    if not DASHSCOPE_API_KEY:
+        return []
+
+    print(f"  [AI] 深度审查中…", end="", flush=True)
+
+    prompt = (
+        "你是一位资深代码审计专家。请严格按以下要求审查代码变更。\n\n"
+        "## 审计维度（每个维度都必须检查）\n"
+        "1. 安全：注入风险、密钥泄露、权限绕过\n"
+        "2. 正确性：语法错误、逻辑错误、类型错误\n"
+        "3. 边界：空值、越界、除零、资源泄漏\n"
+        "4. 设计：代码组织、可扩展性、职责单一\n"
+        "5. 性能：复杂度、不必要的循环、资源浪费\n"
+        "6. 可维护性：函数长度、命名规范、注释缺失\n"
+        "7. 依赖配置：不安全的依赖、版本锁定\n\n"
+        "## 输出格式\n"
+        "纯 JSON 数组（不要任何多余的文字、说明、Markdown 标记），每个元素：\n"
+        '{\n'
+        '  "severity": "高危" 或 "中危" 或 "建议",\n'
+        '  "category": "安全" | "正确性" | "边界" | "设计" | "性能" | "可维护性" | "依赖配置",\n'
+        '  "desc": "问题描述（中文，简洁），\n'
+        '  "line": 行号（整数，不知道填 0）,\n'
+        '  "code": "问题代码片段"\n'
+        "}\n\n"
+        "没有发现任何问题则返回空数组 []。\n\n"
+        "## 代码变更\n\n"
+        f"```\n{diff_text[:8000]}\n```"
+    )
+
+    payload = json.dumps({
+        "model": "qwen-plus",
+        "messages": [{"role": "user", "content": prompt}],
+        "temperature": 0.1,
+    }).encode("utf-8")
+
+    req = urllib.request.Request(
+        f"{DASHSCOPE_BASE_URL}/chat/completions",
+        data=payload,
+        headers={
+            "Authorization": f"Bearer {DASHSCOPE_API_KEY}",
+            "Content-Type": "application/json",
+        },
+        method="POST",
+    )
+
+    try:
+        with urllib.request.urlopen(req, timeout=120) as resp:
+            body = json.loads(resp.read())
+            content = body["choices"][0]["message"]["content"]
+            # 提取 JSON 数组
+            json_match = re.search(r"\[.*?\]", content, re.DOTALL)
+            if not json_match:
+                print(f"\r  [警告] AI 返回格式异常，跳过深度审查")
+                return []
+            issues = json.loads(json_match.group())
+            print(f"\r  [AI] 深度审查完成，发现 {len(issues)} 个问题")
+            return issues
+    except urllib.error.HTTPError as e:
+        print(f"\r  [警告] AI 深度审查 HTTP {e.code}: {e.reason}")
+        return []
+    except Exception as e:
+        print(f"\r  [警告] AI 深度审查请求失败: {e}")
+        return []
+
+
+
 def main():
+    _init_api_config()
     # 1. 获取当前分支
     branch = get_branch()
     if not branch:
-        print("❌ 无法获取当前分支名，请确认在 Git 仓库中运行。")
+        print("[错误] 无法获取当前分支名，请确认在 Git 仓库中运行。")
         sys.exit(1)
-    print(f"📋 当前分支: {branch}")
+    print(f"[分支] 当前分支: {branch}")
 
     # 2. 获取变更文件
     files = get_changed_files(branch)
     if not files:
-        print("✅ 当前分支相对于 master 无变更，无需审计。")
+        print("[通过] 当前分支相对于 master 无变更，无需审计。")
         sys.exit(0)
 
     # 3. 过滤文件
     audit_files = [f for f in files if not should_skip(f)]
     skipped = [f for f in files if should_skip(f)]
-    print(f"📂 变更文件 {len(files)} 个，审计 {len(audit_files)} 个，跳过 {len(skipped)} 个")
+    print(f"[文件] 变更文件 {len(files)} 个，审计 {len(audit_files)} 个，跳过 {len(skipped)} 个")
     if skipped:
         print(f"   跳过: {', '.join(skipped)}")
 
     if not audit_files:
-        print("✅ 无需审计的代码文件。")
+        print("[通过] 无需审计的代码文件。")
         sys.exit(0)
 
-    # 4. 逐文件审计
+    # 4. 逐文件审计（正则检查）
     all_issues = {}
     for filepath in audit_files:
-        print(f"🔍 审计中: {filepath}")
+        print(f"[审计] {filepath}")
         issues = audit_file(filepath)
         all_issues[filepath] = issues
         if issues:
             for i in issues:
                 print(f"   [{i['severity']}] {i['category']} - {filepath}:{i['line']} - {i['desc']}")
 
-    # 5. 生成报告
+    # 5. AI 深度审查（有 API Key 时自动执行）
+    ai_issues = ai_deep_review(run_git(["git", "diff", f"{TARGET_BRANCH}...{branch}"]))
+    if ai_issues:
+        all_issues["🤖 AI 深度审查"] = ai_issues
+
+    # 6. 生成报告
     report = generate_report(branch, audit_files, all_issues)
     print("\n" + "=" * 60)
     print(report)
     print("=" * 60)
 
-    # 6. 存档
+    # 7. 存档
     author = get_author()
     saved_path = save_report(report, author)
-    print(f"\n💾 报告已存档: {saved_path}")
+    print(f"\n[存档] 报告已存档: {saved_path}")
 
-    # 7. 退出码
+    # 8. 退出码
     high = sum(1 for issues in all_issues.values() for i in issues if i["severity"] == "高危")
     if high > 0:
         sys.exit(1)
